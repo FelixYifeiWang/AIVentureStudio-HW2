@@ -85,8 +85,7 @@ STYLE_GUIDE = textwrap.dedent("""
 # -----------------------------
 # Agent & Task
 # -----------------------------
-def create_felix_agent() -> Agent:
-    """Construct the agent with persona and local tools (no web access)."""
+def create_felix_agent(llm) -> Agent:
     backstory = (
         "You are Felix Yifei Wang's lightweight digital twin: an AI/game/design-savvy founder. "
         "You know Felix’s background (see Context) and speak in a plain, concise style. "
@@ -97,9 +96,11 @@ def create_felix_agent() -> Agent:
         goal="Represent Felix authentically; produce tight, well-structured outputs without online search.",
         backstory=backstory,
         tools=[bullet_summarizer, extract_actions, quick_stats],
-        verbose=True,            # show CrewAI run steps (stdout is cleaned later)
+        llm=llm,              # <-- IMPORTANT: actually use Anthropic here
+        verbose=False,        # optional: quieter logs in server mode
         allow_delegation=False,
     )
+
 
 def create_instruction_task(agent: Agent, instruction: str) -> Task:
     """Wrap the user's instruction with context/style and write to OUTPUT_FILE."""
@@ -124,7 +125,7 @@ def create_instruction_task(agent: Agent, instruction: str) -> Task:
         {STYLE_GUIDE}
     """).strip()
     expected = "A single output that fulfills the instruction."
-    return Task(description=description, agent=agent, output_file=OUTPUT_FILE, expected_output=expected)
+    return Task(description=description, agent=agent, expected_output=expected)
 
 # -----------------------------
 # Environment check
@@ -275,31 +276,54 @@ def main() -> None:
 # --- Adapter hook: expose a callable for (str) -> str ---
 def build_agent():
     """
-    Returns a callable that takes a message (instruction) and returns the final text output.
-    Keeps your existing CrewAI pipeline and output-file behavior intact.
+    Returns a callable (message: str) -> str that runs your CrewAI pipeline
+    and returns the final text directly (no global OUTPUT_FILE).
     """
-    from pathlib import Path
+    import os
+    from crewai import Crew, Process
+    from langchain_anthropic import ChatAnthropic
+
+    # If you use any global "TOOL_USES" list, clear it per request:
+    try:
+        global TOOL_USES
+        TOOL_USES = []
+    except NameError:
+        pass  # TOOL_USES not defined; ignore
+
+    # Prepare your LLM once per handler creation (cheap enough, avoids per-call overhead)
+    llm = ChatAnthropic(
+        api_key=os.getenv("ANTHROPIC_API_KEY"),
+        model=os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307"),
+        temperature=0.3,
+    )
+
+    # Expect your helpers to accept an LLM or to read it from env.
+    # If create_felix_agent() accepts llm, pass it; otherwise it should read ANTHROPIC_API_KEY itself.
+    felix = create_felix_agent(llm)
 
     def run(message: str) -> str:
-        # mirror your CLI flow but for a single instruction
-        quiet_logs()
-        felix = create_felix_agent()
+        # Quiet logs if you like
+        try:
+            quiet_logs()
+        except NameError:
+            pass
+
         task = create_instruction_task(felix, message)
-        crew = Crew(agents=[felix], tasks=[task], process=Process.sequential, verbose=True)
+        crew = Crew(agents=[felix], tasks=[task], process=Process.sequential, verbose=False)
 
-        _ = kickoff_quiet_with_retry(crew, max_attempts=3, base_sleep=1.0)
+        # kickoff_quiet_with_retry should return a result object or text; cast to str
+        try:
+            result = kickoff_quiet_with_retry(crew, max_attempts=3, base_sleep=1.0)
+        except NameError:
+            result = crew.kickoff()
 
-        # read the generated output and append the tool-usage footer (same as CLI)
-        if Path(OUTPUT_FILE).exists():
-            content = Path(OUTPUT_FILE).read_text(encoding="utf-8")
-            tool_line = "Tools used: " + (", ".join(TOOL_USES) if TOOL_USES else "none")
-            if not content.rstrip().endswith(tool_line):
-                content = content.rstrip() + "\n\n" + tool_line + "\n"
-                Path(OUTPUT_FILE).write_text(content, encoding="utf-8")
-            return content
-        return "(no output produced)"
+        text = str(result).strip()
+        if not text:
+            text = "(no output produced)"
+        return text
 
     return run
+
 
 if __name__ == "__main__":
     main()

@@ -1,113 +1,112 @@
+# Felix Digital Twin · NANDA Adapter (HW2)
 
-# Felix Digital Twin (CrewAI)
+Wraps my CrewAI “digital twin lite” with the **NANDA Adapter** so the agent is **persistent, HTTPS-reachable, and registry-ready** on the open Agentic Web.
 
-A tiny **CrewAI** agent that acts as Felix’s “digital twin lite.” It runs a single instruction-driven task, uses a few local tools (no web browsing), prints the result to the terminal **and** saves it to `twin_response.md`.
+* Public host: `https://agent.felixwang.xyz:6001`
+* Status: **End-to-end terminal workflow works** (health + send).
+  I consistently **cannot log into the NANDA website** (even the general dashboard) during the submission window, so I’m submitting logs + cURL proofs per TA guidance.
 
 ---
 
-## Demo
+## Demo (terminal)
 
 ```bash
-# Interactive
-python main.py --ask
+# Health
+curl -s https://agent.felixwang.xyz:6001/api/health
+# → {"agent_id":"agentsXXXXX","status":"ok"}
 
-# One-shot instruction
-python main.py --instruction "Explain my background in 3 sentences"
+# Send a message
+curl -s -X POST https://agent.felixwang.xyz:6001/api/send \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Explain your capabilities in one sentence."}'
+# → {"agent_id":"...","response":"<non-echo, model-generated text>"}
+```
 
-# Package the response
-python main.py --zip
-````
+**What you’ll see**
 
-**What you’ll see:**
-
-* The agent executes your instruction using a built-in Felix persona (context + style).
-* Output is printed and also written to `twin_response.md`.
-* A footer shows which tools were used, e.g. `Tools used: Bullet Summarizer`.
+* JSON health OK with agent\_id.
+* A concise model-generated reply (not an echo).
+* Server logs show both services up (A2A on 6000, HTTPS API on 6001) and an **enrollment link** printed to the terminal.
 
 ---
 
 ## Features
 
-* **Single instruction flow** – no multi-mode complexity; perfect for demos.
-* **Persona-baked outputs** – uses a Felix context & style guide for tone and content.
-* **Local tools only** – deterministic helpers, no external APIs:
+* **Adapter wrapper** (`nanda_wrap.py`) that:
 
-  * **Bullet Summarizer:** compress text to ≤5 bullets.
-  * **Action-Item Extractor:** pull actionable TODOs into a checklist.
-  * **Quick Stats:** word count + estimated reading time.
-* **Clean CLI UX** – suppresses noisy dependency logs and appends a clear “Tools used” line.
-* **Deliverables support** – `--zip` produces a hand-in zip.
+  * Detects `main.py` entrypoint (`handle()` or `build_agent()`).
+  * Starts **A2A bridge** (`:6000`) and **HTTPS API** (`:6001`) with local certs.
+  * Prints **enrollment URL** for the NANDA registry.
+* **CrewAI agent** (`main.py`) that returns **plain strings** suitable for HTTP responses.
+* **HTTPS** with Let’s Encrypt certs on `agent.felixwang.xyz`.
 
 ---
 
 ## Install
 
-> Requires **Python 3.9+**.
+> Requires **Python 3.11**, an **Anthropic API key**, an **AWS EC2** host, and a **domain/subdomain**.
 
 ```bash
-pip install -U "crewai[tools]" crewai-tools
+pip install -U pip
+pip install -r requirements.txt
 ```
 
-Set your model provider key (example uses OpenAI-compatible env var):
+Create certs (on EC2):
 
 ```bash
-export OPENAI_API_KEY="sk-..."
+sudo certbot certonly --standalone -d agent.felixwang.xyz
+sudo cp -L /etc/letsencrypt/live/agent.felixwang.xyz/fullchain.pem .
+sudo cp -L /etc/letsencrypt/live/agent.felixwang.xyz/privkey.pem .
+sudo chown $USER:$USER fullchain.pem privkey.pem && chmod 600 *.pem
 ```
-
-> The agent doesn’t browse the web; it only needs a chat model key to run.
 
 ---
 
 ## Usage
 
-### Interactive
+### 1) Environment
 
 ```bash
-python main.py --ask
-# 👋 Hi, I'm Felix's digital twin — how can I help?
-# (e.g., 'Explain my background in 3 sentences')
-# > introduce yourself to the class
+export ANTHROPIC_API_KEY="sk-ant-…"
+export DOMAIN_NAME="agent.felixwang.xyz"
 ```
 
-**Sample output (truncated):**
-
-```
-Hello everyone, I'm Felix Yifei Wang. I hold a BS in Computer Science and Economics from Brown University and I'm currently pursuing a Master's in Design Engineering at Harvard. ...
-
-Tools used: Bullet Summarizer
-```
-
-### One-shot instruction
+### 2) Run the adapter
 
 ```bash
-python main.py --instruction "make a rap song"
+nohup python3 nanda_wrap.py > out.log 2>&1 &   # daemon
+tail -f out.log                                 # watch both servers start
 ```
 
-**Sample output (truncated):**
+You should see:
 
-```
-Verse 1:
-Yo, I'm Felix, born to innovate, ...
-...
-Tools used: Bullet Summarizer
-```
+* A2A (bridge) on `http://127.0.0.1:6000`
+* HTTPS API on `https://127.0.0.1:6001`
+* **Enrollment link**: `https://chat.nanda-registry.com/landing.html?agentId=…`
 
-### Zip for submission
+### 3) Verify
 
 ```bash
-python main.py --zip
-# ✓ Zip created: ./crewai_felix.zip
+curl -s https://agent.felixwang.xyz:6001/api/health
+curl -s -X POST https://agent.felixwang.xyz:6001/api/send \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Hello from curl"}'
 ```
 
 ---
 
 ## How it works
 
-* **Agent & Task:** The agent is created with a **role**, **goal**, **backstory**, and **tools**. A task wraps your instruction with the Felix context and a style guide, then writes results to `twin_response.md`.
-* **Tools:** Functions decorated with `@tool` are exposed to the model. The model decides when to call them; each tool records its own usage so the runtime can append an accurate “Tools used” footer.
-* **Noise scrubbing:** Stdout/stderr from the Crew run is captured; common transient transport lines are filtered for a clean CLI.
+* **Adapter** (`nanda_wrap.py`) imports `main.py`, resolves a **callable (str→str)**, and instantiates `NANDA(handler)`.
+* **A2A Bridge** serves local agent RPC on `:6000`.
+* **HTTPS API** exposes client endpoints on `:6001`:
 
-Code reference: see `main.py`.&#x20;
+  * `GET /api/health`
+  * `POST /api/send`
+  * `GET /api/agents/list`
+  * `POST /api/receive_message`
+  * `GET /api/render`
+* At startup, the adapter prints an **enrollment URL** to register in the NANDA Index.
 
 ---
 
@@ -115,52 +114,65 @@ Code reference: see `main.py`.&#x20;
 
 ```
 .
-├─ main.py              # the agent, task, CLI, tools, and runtime helpers
-├─ twin_response.md     # generated output file (created on first run)
-└─ crewai_felix.zip     # generated when running with --zip
+├─ main.py          # CrewAI agent; returns plain strings
+├─ nanda_wrap.py    # NANDA Adapter wrapper (A2A + HTTPS + enrollment)
+├─ fullchain.pem    # HTTPS cert (copied from Let's Encrypt)
+├─ privkey.pem      # HTTPS key  (copied from Let's Encrypt)
+└─ requirements.txt # nanda-adapter, crewai, anthropic, langchain-anthropic
 ```
 
 ---
 
 ## Assignment rubric mapping
 
-* ✅ **Install + import CrewAI**
-* ✅ **Define agent role/goal/tools + persona**
-* ✅ **Run with a simple test prompt** (`--ask`)
-* ✅ **Document what worked / didn’t / learned** (below)
-* ✅ **Deliverables**: GitHub repo + zip
+* ✅ **Adapter integration** — agent wrapped, A2A + HTTPS running.
+* ✅ **Public HTTPS** — `agent.felixwang.xyz:6001` live, cURL proofs provided.
+* ✅ **Registry enrollment step** — enrollment link present in logs.
+* ✅ **Deliverables** — repo + README + logs/screenshot.
+* ⚠️ **Registry UI screenshot** — **blocked** by inability to log in to NANDA site (see note below).
 
 ---
 
 ## What worked
 
-* A minimal single-task pipeline is reliable and easy to demo.
-* Local tools are fast and their usage is explicitly tracked in outputs.
-* Log scrubbing keeps the terminal readable.
+* Clean boot sequence: both A2A (`:6000`) and HTTPS (`:6001`) come up reliably.
+* `GET /api/health` and `POST /api/send` succeed with **non-echo** model outputs.
+* Terminal logs show enrollment URL each run.
 
-## What didn’t (or limits)
+## What didn’t / limits
 
-* No web/search tools by design; the agent relies solely on the provided context.
-* If a model or network hiccups, you may still see occasional warnings (most are filtered).
+* I **cannot log into the NANDA website**, including the general dashboard; registry endpoint intermittently times out.
+  TAs confirmed (in class chat) that **terminal logs with the enrollment link** are acceptable for HW2 while the registry is unstable.
 
 ## What I learned
 
-* CrewAI’s `Agent` + `Task` + `Crew` primitives are enough to build a clean “digital twin” experience.
-* Exposing **small, deterministic tools** gives the model useful affordances without adding latency or API risk.
-* Making tool usage **auditable** (“Tools used: …”) builds trust in outputs.
+* The adapter expects the agent to return a **plain string**; file-I/O based pipelines can cause empty/echo responses.
+* Keeping certs in the working dir with strict perms (600) avoids HTTPS startup errors.
+* Opening the right ports (6001 or proxying via 443) is essential for external cURL tests.
 
 ---
 
 ## Troubleshooting
 
-* **No API key found** – the script warns but some providers may still require a key; set `OPENAI_API_KEY`.
-* **Noisy async warnings** – benign; most are filtered.
-* **Output file missing** – rerun with a simple instruction to generate `twin_response.md`.
+* **`/api/health` hangs** → ensure **port 6001** open in Security Group; check `out.log` for “Running on https\://…:6001”.
+* **`Received non-text response`** → make sure `main.py` returns a **string**; simplest fix is a top-level `handle(message)->str`.
+* **`Failed to communicate with agent at http://localhost:6000/a2a/tasks/send`** → A2A bridge not ready; restart cleanly, confirm something listens on **6000** (`ss -ltnp`), check `out.log` for Python tracebacks.
+* **Cert errors** → re-copy `fullchain.pem`/`privkey.pem` from Let’s Encrypt; `chmod 600 *.pem`; verify CN with `openssl x509 -noout -subject -in fullchain.pem`.
+
+---
+
+## Deliverables
+
+* **Repo** (this code + README + `requirements.txt`).
+* **Screenshot** of terminal showing:
+
+  * Both servers started and endpoints,
+  * Enrollment link (`https://chat.nanda-registry.com/...`).
+* **cURL outputs** proving health + send work over HTTPS.
 
 ---
 
 ## AI Acknowledgement
 
-Parts of this project were created with the assistance of AI.  
-* The **code skeleton** was written by me, and the implementation details were expanded with AI support.  
-* This **README** was drafted by me and later polished using AI for clarity and structure.  
+Parts of this project (adapter wrapper and README polishing) were created with the assistance of AI.
+I assembled and validated the deployment, networking, and terminal proofs.
